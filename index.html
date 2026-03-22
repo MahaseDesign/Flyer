@@ -1,0 +1,645 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>Mountain Crash Directive | Manoeuvre Required</title>
+  <style>
+    * {
+      user-select: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    body {
+      background: linear-gradient(145deg, #0a1f2e 0%, #07151f 100%);
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      font-family: 'Segoe UI', 'Courier New', 'Fira Code', monospace;
+      margin: 0;
+      padding: 20px;
+    }
+
+    .game-container {
+      background: #1e2e3b;
+      border-radius: 2rem;
+      padding: 1rem;
+      box-shadow: 0 20px 35px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    }
+
+    canvas {
+      display: block;
+      margin: 0 auto;
+      border-radius: 1rem;
+      box-shadow: 0 10px 20px rgba(0, 0, 0, 0.3);
+      cursor: none;
+      background: radial-gradient(circle at 20% 30%, #8fc1d4, #4d7c9e);
+    }
+
+    .info-panel {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 1rem;
+      flex-wrap: wrap;
+      margin-top: 1rem;
+      padding: 0.5rem 1rem;
+      background: #0d1c24cc;
+      backdrop-filter: blur(6px);
+      border-radius: 2rem;
+      border: 1px solid #ffd96655;
+    }
+
+    .score-box, .manoeuvre-box, .status-box {
+      background: #00000077;
+      padding: 0.4rem 1rem;
+      border-radius: 2rem;
+      font-weight: bold;
+      letter-spacing: 1px;
+    }
+
+    .score-box {
+      color: #f5e56b;
+      text-shadow: 0 0 5px #ffb347;
+    }
+
+    .manoeuvre-box {
+      background: #2c2b1f;
+      border-left: 5px solid #ffaa33;
+      color: #ffdd99;
+    }
+
+    .manoeuvre-key {
+      background: #ffaa33;
+      color: #1e2a2f;
+      padding: 0.2rem 0.6rem;
+      border-radius: 1rem;
+      font-weight: bold;
+      margin-left: 8px;
+      font-size: 1.2rem;
+      display: inline-block;
+      box-shadow: inset 0 -1px 0 #aa6f1a;
+    }
+
+    .status-box {
+      background: #2f3e46;
+      color: #cfe3ea;
+      font-family: monospace;
+    }
+
+    .controls {
+      font-size: 0.7rem;
+      display: flex;
+      gap: 1rem;
+      align-items: center;
+      background: #00000055;
+      padding: 0.2rem 1rem;
+      border-radius: 2rem;
+    }
+
+    button {
+      background: #ffaa33;
+      border: none;
+      font-family: monospace;
+      font-weight: bold;
+      border-radius: 2rem;
+      padding: 0.2rem 1rem;
+      cursor: pointer;
+      transition: 0.1s linear;
+    }
+
+    button:hover {
+      background: #ffcc55;
+      transform: scale(0.97);
+    }
+
+    @keyframes pulse {
+      0% { text-shadow: 0 0 0 red; }
+      100% { text-shadow: 0 0 6px crimson; }
+    }
+
+    .collision-alert {
+      animation: pulse 0.4s infinite alternate;
+      color: #ff7777;
+    }
+
+    footer {
+      font-size: 0.7rem;
+      text-align: center;
+      margin-top: 0.8rem;
+      color: #7e9eb3;
+    }
+  </style>
+</head>
+<body>
+<div>
+  <div class="game-container">
+    <canvas id="gameCanvas" width="1000" height="500"></canvas>
+    <div class="info-panel">
+      <div class="score-box">💥 CRASHES: <span id="crashCount">0</span></div>
+      <div class="manoeuvre-box">🎭 REQUIRED MANOEUVRE: <span id="manoeuvreName">Loop</span>
+        <span class="manoeuvre-key" id="manoeuvreKey">L</span>
+      </div>
+      <div class="status-box" id="collisionStatus">⚡ FLYING FREE</div>
+      <div class="controls">
+        <span>🕹️ ↑ ↓ &nbsp;&nbsp;|&nbsp;&nbsp;🔥 CRUSH KEY: <strong id="activeKeyHint">L</strong></span>
+        <button id="resetBtn">🔄 RESTART</button>
+      </div>
+    </div>
+    <footer>⚡ FLY INTO MOUNTAINS → press REQUIRED KEY while colliding → CRASH!<br>🎲 New random manoeuvre after every successful crash.</footer>
+  </div>
+</div>
+
+<script>
+  (function(){
+    // ----- CANVAS -----
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+
+    // ----- GAME DIMENSIONS -----
+    const W = 1000, H = 500;
+    canvas.width = W;
+    canvas.height = H;
+
+    // ----- PLANE -----
+    const PLANE_WIDTH = 32;
+    const PLANE_HEIGHT = 32;
+    const PLANE_FIXED_X = 140;        // fixed horizontal position (scrolling world)
+    let planeY = H/2 - PLANE_HEIGHT/2;
+    const PLANE_SPEED = 5.6;
+
+    // ----- MOUNTAIN / OBSTACLE -----
+    let mountains = [];
+    const MOUNTAIN_WIDTH = 54;
+    const MOUNTAIN_HEIGHT = 44;
+    const SCROLL_SPEED = 3.8;          // world scroll speed
+    let frameCounter = 0;
+    const MOUNTAIN_SPAWN_RATE = 70;     // frames between spawns
+
+    // ----- GAME STATE -----
+    let crashScore = 0;
+    let collisionActive = false;        // true if plane overlaps any mountain
+    let currentManoeuvre = null;
+    let canCrashFlag = true;            // safety to avoid multi-crash during reset
+
+    // ----- MANOEUVRES DATABASE (randomised crash trigger)-----
+    const MANOEUVRES = [
+      { name: "LOOP", key: "l", displayKey: "L" },
+      { name: "BARREL ROLL", key: "r", displayKey: "R" },
+      { name: "HAMMERHEAD", key: "h", displayKey: "H" },
+      { name: "IMMELMANN", key: "i", displayKey: "I" },
+      { name: "SPLIT S", key: "s", displayKey: "S" },
+      { name: "WINGOVER", key: "w", displayKey: "W" }
+    ];
+
+    // helper: pick random manoeuvre
+    function pickRandomManoeuvre() {
+      const randomIndex = Math.floor(Math.random() * MANOEUVRES.length);
+      return { ...MANOEUVRES[randomIndex] };
+    }
+
+    // initialise manoeuvre
+    function initManoeuvre() {
+      currentManoeuvre = pickRandomManoeuvre();
+      updateManoeuvreUI();
+    }
+
+    function updateManoeuvreUI() {
+      if(currentManoeuvre) {
+        document.getElementById('manoeuvreName').innerText = currentManoeuvre.name;
+        document.getElementById('manoeuvreKey').innerText = currentManoeuvre.displayKey;
+        document.getElementById('activeKeyHint').innerText = currentManoeuvre.displayKey.toUpperCase();
+      }
+    }
+
+    // ----- UI Elements -----
+    const crashCountSpan = document.getElementById('crashCount');
+    const collisionStatusSpan = document.getElementById('collisionStatus');
+
+    // update score display
+    function updateScoreUI() {
+      crashCountSpan.innerText = crashScore;
+    }
+
+    // ----- plane movement (keyboard) -----
+    let upPressed = false;
+    let downPressed = false;
+
+    // ----- Crash execution: only works if collisionActive & correct key -----
+    function attemptCrashWithManoeuvre(pressedKey) {
+      if(!currentManoeuvre) return false;
+      if(!collisionActive) return false;
+      if(!canCrashFlag) return false;
+      
+      // check if pressed key matches current manoeuvre key (case insensitive)
+      if(pressedKey.toLowerCase() === currentManoeuvre.key.toLowerCase()) {
+        // SUCCESSFUL CRASH!
+        executeCrash();
+        return true;
+      }
+      return false;
+    }
+
+    // Perform crash: increment score, reset world, random new manoeuvre
+    function executeCrash() {
+      if(!canCrashFlag) return; // double safety
+      canCrashFlag = false;
+      
+      // increment score
+      crashScore++;
+      updateScoreUI();
+      
+      // reset mountains & clear collision flag
+      mountains = [];
+      collisionActive = false;
+      
+      // reset plane to safe middle altitude
+      planeY = Math.min(Math.max(H/2 - PLANE_HEIGHT/2, 20), H - PLANE_HEIGHT - 20);
+      
+      // pick a NEW random manoeuvre (different or same, pure random)
+      currentManoeuvre = pickRandomManoeuvre();
+      updateManoeuvreUI();
+      
+      // Visual flash feedback: brief canvas flash
+      flashCrashEffect();
+      
+      // reset collision status text
+      collisionStatusSpan.innerText = "💥 CRASH! +1";
+      collisionStatusSpan.classList.add('collision-alert');
+      setTimeout(() => {
+        if(collisionStatusSpan) {
+          if(!collisionActive) collisionStatusSpan.innerText = "⚡ FLYING FREE";
+          collisionStatusSpan.classList.remove('collision-alert');
+        }
+      }, 600);
+      
+      // re-enable crash flag after a short delay (prevent rapid multi crashes on same frame)
+      setTimeout(() => {
+        canCrashFlag = true;
+      }, 150);
+    }
+    
+    // flash effect for satisfaction
+    function flashCrashEffect() {
+      const overlay = document.createElement('div');
+      overlay.style.position = 'fixed';
+      overlay.style.top = 0;
+      overlay.style.left = 0;
+      overlay.style.width = '100%';
+      overlay.style.height = '100%';
+      overlay.style.pointerEvents = 'none';
+      overlay.style.backgroundColor = 'rgba(255, 100, 50, 0.5)';
+      overlay.style.zIndex = 9999;
+      overlay.style.transition = 'opacity 0.2s';
+      document.body.appendChild(overlay);
+      setTimeout(() => {
+        overlay.style.opacity = '0';
+        setTimeout(() => overlay.remove(), 250);
+      }, 50);
+    }
+
+    // ----- Mountain management -----
+    function spawnMountain() {
+      // random Y position, avoid touching canvas edges too tightly (looks nicer)
+      const maxY = H - MOUNTAIN_HEIGHT - 15;
+      const minY = 15;
+      const yPos = Math.floor(Math.random() * (maxY - minY + 1) + minY);
+      mountains.push({
+        x: W,
+        y: yPos,
+        w: MOUNTAIN_WIDTH,
+        h: MOUNTAIN_HEIGHT
+      });
+    }
+
+    function updateMountains() {
+      // move mountains left
+      for(let i = 0; i < mountains.length; i++) {
+        mountains[i].x -= SCROLL_SPEED;
+      }
+      // remove offscreen
+      mountains = mountains.filter(m => m.x + m.w > 0);
+      
+      // spawn new mountain based on frame counter
+      if(frameCounter % MOUNTAIN_SPAWN_RATE === 0) {
+        spawnMountain();
+      }
+    }
+
+    // ----- Collision detection (rectangle overlap) -----
+    function checkCollision() {
+      const planeRect = {
+        x: PLANE_FIXED_X,
+        y: planeY,
+        w: PLANE_WIDTH,
+        h: PLANE_HEIGHT
+      };
+      
+      let colliding = false;
+      for(let m of mountains) {
+        const mountainRect = {
+          x: m.x,
+          y: m.y,
+          w: m.w,
+          h: m.h
+        };
+        if(planeRect.x < mountainRect.x + mountainRect.w &&
+           planeRect.x + planeRect.w > mountainRect.x &&
+           planeRect.y < mountainRect.y + mountainRect.h &&
+           planeRect.y + planeRect.h > mountainRect.y) {
+          colliding = true;
+          break;
+        }
+      }
+      
+      // update collisionActive and UI feedback
+      if(colliding !== collisionActive) {
+        collisionActive = colliding;
+        if(collisionActive) {
+          collisionStatusSpan.innerHTML = `⚠️ COLLIDING! PRESS ${currentManoeuvre.displayKey} TO CRASH ⚠️`;
+          collisionStatusSpan.classList.add('collision-alert');
+        } else {
+          collisionStatusSpan.innerHTML = "⚡ FLYING FREE";
+          collisionStatusSpan.classList.remove('collision-alert');
+        }
+      } else {
+        // if still colliding but already active, update text just to show required key (dynamic)
+        if(collisionActive) {
+          collisionStatusSpan.innerHTML = `⚠️ COLLIDING! PRESS ${currentManoeuvre.displayKey} TO CRASH ⚠️`;
+        }
+      }
+    }
+
+    // ----- Plane movement & boundaries -----
+    function updatePlane() {
+      if(upPressed) {
+        planeY -= PLANE_SPEED;
+      }
+      if(downPressed) {
+        planeY += PLANE_SPEED;
+      }
+      // Boundaries (prevent escaping)
+      planeY = Math.min(Math.max(planeY, 8), H - PLANE_HEIGHT - 8);
+    }
+
+    // ----- Drawing routines (detailed & atmospheric) -----
+    function drawBackground() {
+      // sky gradient
+      const grad = ctx.createLinearGradient(0, 0, 0, H);
+      grad.addColorStop(0, "#b1defa");
+      grad.addColorStop(0.7, "#7baac7");
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, W, H);
+      // distant clouds
+      ctx.fillStyle = "rgba(255,255,245,0.55)";
+      for(let i=0;i<4;i++) {
+        ctx.beginPath();
+        ctx.ellipse( (frameCounter*0.3 + i*230) % (W+200) - 100, 50+ i*70, 45, 35, 0, 0, Math.PI*2);
+        ctx.fill();
+      }
+    }
+    
+    function drawMountains() {
+      for(let m of mountains) {
+        // draw rocky mountains with snowy peaks
+        ctx.beginPath();
+        const leftTip = m.x;
+        const rightTip = m.x + m.w;
+        const peakX = m.x + m.w/2;
+        const peakY = m.y - 12;
+        ctx.moveTo(leftTip, m.y + m.h);
+        ctx.lineTo(peakX, peakY);
+        ctx.lineTo(rightTip, m.y + m.h);
+        ctx.closePath();
+        ctx.fillStyle = "#6b4c3b";
+        ctx.fill();
+        ctx.fillStyle = "#8b5e3c";
+        ctx.fillRect(m.x, m.y + m.h - 12, m.w, 12);
+        ctx.fillStyle = "#e0e0e0";
+        ctx.beginPath();
+        ctx.moveTo(peakX-8, peakY+8);
+        ctx.lineTo(peakX, peakY-2);
+        ctx.lineTo(peakX+8, peakY+8);
+        ctx.fill();
+        // rock texture
+        ctx.fillStyle = "#4f2f1f";
+        ctx.fillRect(m.x+8, m.y+m.h-20, 10, 8);
+        ctx.fillRect(m.x+m.w-18, m.y+m.h-24, 12, 10);
+        // outline
+        ctx.strokeStyle = "#3a281f";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+    }
+    
+    function drawPlane() {
+      ctx.save();
+      ctx.shadowBlur = 0;
+      const px = PLANE_FIXED_X;
+      const py = planeY;
+      // fuselage
+      ctx.beginPath();
+      ctx.moveTo(px + PLANE_WIDTH, py + PLANE_HEIGHT/2);
+      ctx.lineTo(px + PLANE_WIDTH-12, py + PLANE_HEIGHT-6);
+      ctx.lineTo(px + 6, py + PLANE_HEIGHT-4);
+      ctx.lineTo(px, py + PLANE_HEIGHT/2);
+      ctx.lineTo(px + 6, py + 4);
+      ctx.lineTo(px + PLANE_WIDTH-12, py + 6);
+      ctx.closePath();
+      ctx.fillStyle = "#dc6a2c";
+      ctx.fill();
+      ctx.fillStyle = "#b94717";
+      ctx.beginPath();
+      ctx.rect(px+PLANE_WIDTH-14, py+PLANE_HEIGHT/2-5, 12, 10);
+      ctx.fill();
+      // cockpit
+      ctx.fillStyle = "#7fd6ff";
+      ctx.beginPath();
+      ctx.arc(px+PLANE_WIDTH-6, py+PLANE_HEIGHT/2, 6, 0, Math.PI*2);
+      ctx.fill();
+      ctx.fillStyle = "#0a2f44";
+      ctx.beginPath();
+      ctx.arc(px+PLANE_WIDTH-8, py+PLANE_HEIGHT/2-1, 2, 0, Math.PI*2);
+      ctx.fill();
+      // propeller
+      ctx.fillStyle = "#5a3e2a";
+      ctx.fillRect(px+PLANE_WIDTH-3, py+PLANE_HEIGHT/2-3, 8, 6);
+      // wingtip trail (exhaust)
+      ctx.fillStyle = "#ffaa5533";
+      ctx.beginPath();
+      ctx.moveTo(px+PLANE_WIDTH+2, py+PLANE_HEIGHT/2);
+      ctx.lineTo(px+PLANE_WIDTH+14, py+PLANE_HEIGHT/2-3);
+      ctx.lineTo(px+PLANE_WIDTH+14, py+PLANE_HEIGHT/2+3);
+      ctx.fill();
+      ctx.restore();
+      
+      // engine glow if collision active
+      if(collisionActive) {
+        ctx.beginPath();
+        ctx.arc(px+PLANE_WIDTH+4, py+PLANE_HEIGHT/2, 8, 0, Math.PI*2);
+        ctx.fillStyle = "#ff6644aa";
+        ctx.fill();
+      }
+    }
+    
+    function drawHUDtext() {
+      ctx.font = "bold 16monospace";
+      ctx.fillStyle = "#1e2f2c";
+      ctx.shadowBlur = 0;
+      ctx.fillText("🪶 MOUNTAIN CRUSHER", 20, 45);
+      ctx.font = "12px monospace";
+      ctx.fillStyle = "#fffbe3";
+      ctx.shadowColor = "black";
+      ctx.fillText("fly into peaks → press correct key", 20, 85);
+      ctx.shadowColor = "transparent";
+      if(collisionActive) {
+        ctx.font = "bold 20px monospace";
+        ctx.fillStyle = "#ffd966";
+        ctx.shadowBlur = 4;
+        ctx.fillText("⚡ EXECUTE MANOEUVRE ⚡", W/2-150, 60);
+      }
+    }
+
+    // ----- Reset game completely -----
+    function fullReset() {
+      canCrashFlag = false;
+      crashScore = 0;
+      updateScoreUI();
+      mountains = [];
+      collisionActive = false;
+      planeY = H/2 - PLANE_HEIGHT/2;
+      frameCounter = 0;
+      // random new manoeuvre
+      currentManoeuvre = pickRandomManoeuvre();
+      updateManoeuvreUI();
+      collisionStatusSpan.innerHTML = "⚡ FLYING FREE";
+      collisionStatusSpan.classList.remove('collision-alert');
+      // small delay for flag
+      setTimeout(() => {
+        canCrashFlag = true;
+      }, 100);
+    }
+    
+    // ----- KEYBOARD HANDLING (with manoeuvre detection)-----
+    function handleKeyDown(e) {
+      const key = e.key;
+      // prevent arrow keys from scrolling page
+      if(key === 'ArrowUp' || key === 'ArrowDown') {
+        e.preventDefault();
+      }
+      // movement
+      if(key === 'ArrowUp') {
+        upPressed = true;
+      }
+      if(key === 'ArrowDown') {
+        downPressed = true;
+      }
+      
+      // MANOEUVRE DETECTION (for crashing)
+      // Only letters: we check if it matches current manoeuvre key (l, r, h, i, s, w)
+      // also check if key length 1 and alphabetic
+      if(key && key.length === 1 && /[a-zA-Z]/i.test(key)) {
+        attemptCrashWithManoeuvre(key);
+      }
+      
+      // Optional: also block browser shortcuts for common manoeuvre keys (prevent search etc)
+      const manoeuvreKeys = ['l','r','h','i','s','w','L','R','H','I','S','W'];
+      if(manoeuvreKeys.includes(key)) {
+        e.preventDefault();
+      }
+    }
+    
+    function handleKeyUp(e) {
+      const key = e.key;
+      if(key === 'ArrowUp') {
+        upPressed = false;
+      }
+      if(key === 'ArrowDown') {
+        downPressed = false;
+      }
+      if(key === 'ArrowUp' || key === 'ArrowDown') e.preventDefault();
+    }
+    
+    // ----- Animation Loop & Game Logic -----
+    function gameUpdate() {
+      // update plane movement
+      updatePlane();
+      // update mountains (scroll & spawn)
+      updateMountains();
+      // collision detection (sets collisionActive flag)
+      checkCollision();
+      // increase frame counter for spawn timing
+      frameCounter++;
+    }
+    
+    function draw() {
+      drawBackground();
+      drawMountains();
+      drawPlane();
+      drawHUDtext();
+      
+      // draw extra UI: current required manoeuvre on canvas corner
+      ctx.font = "bold 14px 'Courier New'";
+      ctx.fillStyle = "#132c2e";
+      ctx.shadowBlur = 0;
+      ctx.fillText(`🎯 CRASH CONDITION: ${currentManoeuvre.name} [${currentManoeuvre.displayKey}]`, W-270, 35);
+      ctx.fillStyle = "#f2bc5e";
+      ctx.fillText(`✈️ FLY INTO MOUNTAIN & PRESS ${currentManoeuvre.displayKey}`, W-310, 65);
+      if(collisionActive) {
+        ctx.font = "bold 24monospace";
+        ctx.fillStyle = "#ff3300";
+        ctx.shadowBlur = 2;
+        ctx.fillText("🔴 PUSH THE KEY!", W/2-110, H-25);
+      }
+    }
+    
+    // ----- RAF LOOP -----
+    let animationId = null;
+    function gameLoop() {
+      gameUpdate();
+      draw();
+      animationId = requestAnimationFrame(gameLoop);
+    }
+    
+    // ----- EVENT LISTENERS + INIT -----
+    window.addEventListener('load', () => {
+      initManoeuvre();
+      fullReset();    // ensures clean start with score 0, fresh world
+      // add some initial mountains for immediate gameplay
+      for(let i = 0; i < 3; i++) {
+        setTimeout(() => {
+          if(mountains.length < 5) spawnMountain();
+        }, i*200);
+      }
+      
+      // keyboard
+      window.addEventListener('keydown', handleKeyDown);
+      window.addEventListener('keyup', handleKeyUp);
+      
+      // reset button
+      const resetBtn = document.getElementById('resetBtn');
+      resetBtn.addEventListener('click', () => {
+        fullReset();
+        // also clear mountains to be safe
+        mountains = [];
+        collisionActive = false;
+        planeY = H/2 - PLANE_HEIGHT/2;
+        frameCounter = 0;
+        collisionStatusSpan.innerHTML = "⚡ FLYING FREE";
+        collisionStatusSpan.classList.remove('collision-alert');
+        // spawn a couple mountains quickly for action
+        for(let i=0;i<2;i++) setTimeout(()=> spawnMountain(), 100);
+      });
+      
+      // start loop
+      gameLoop();
+    });
+    
+    // optional: prevent context menu / touch events disruption
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  })();
+</script>
+</body>
+</html>
+```
